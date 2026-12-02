@@ -1,0 +1,11 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is git-ignored.
+region          = "us-east-1"
+route53_zone_id = "Z0000000000000000000"   # Route 53 > Hosted zones > followthesunsummit.com
+from_address    = "hello@followthesunsummit.com"
+notify_to       = ["hello@followthesunsummit.com"]
+
+# Flip to true after SES production access is approved (see README step 4)
+send_confirmation = false
+
+# While testing on the Amplify default domain, add it here too:
+# allowed_origins = ["https://followthesunsummit.com", "https://www.followthesunsummit.com", "https://main.dXXXXXXXXXXXX.amplifyapp.com"]
