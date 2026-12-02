@@ -35,15 +35,21 @@ variable "from_address" {
 }
 
 variable "notify_to" {
-  description = "Organizer inboxes that receive a copy of every signup. Must be verified in SES while the account is in the SES sandbox."
+  description = "Organizer inboxes that receive a copy of every signup and the replies to confirmations. Must be verified in SES while the account is in the SES sandbox."
   type        = list(string)
-  default     = []
+  default     = ["hello@followthesunsummit.com", "vsantos@entrenos.club"]
 }
 
 variable "send_confirmation" {
-  description = "Send the localized confirmation email to the person who signed up. Keep false until SES production access is granted."
+  description = "Send the localized confirmation email (with a copy of the answers) to the person who signed up. While SES is in the sandbox it only reaches verified addresses; the signup is saved either way."
   type        = bool
-  default     = false
+  default     = true
+}
+
+variable "max_confirmations_per_day" {
+  description = "Anti-abuse: confirmation emails per address per 24h. Extra signups are still saved."
+  type        = number
+  default     = 3
 }
 
 variable "allowed_origins" {

@@ -10,13 +10,15 @@ API Gateway HTTP API  ── CORS: followthesunsummit.com only, throttled
    │
    ▼
 Lambda fts-interest (Python 3.12)
-   ├── DynamoDB fts-interest   (lead saved first, PITR on, deletion protection on)
-   └── SES                     (confirmation in EN/PT/ES + organizer copy, best effort)
+   ├── DynamoDB fts-interest   (signup saved first, PITR on, deletion protection on)
+   └── SES                     (confirmation with a copy of the answers, EN/PT/ES,
+                                plus an organizer copy; best effort)
 ```
 
-The site keeps working before this exists: while the form `action` is still
-`PLACEHOLDER_AWS_API_GATEWAY_URL`, or if the API answers with an error, the page opens a
-prefilled email to `hello@followthesunsummit.com` instead. No lead is lost either way.
+The person who signs up never needs an email app: the page posts to this API, shows a
+localized thank-you, and the confirmation (with a copy of everything they filled in) arrives
+at the email they typed. If the API fails, the page shows a localized error and keeps the
+answers in the form so they can try again.
 
 ## What gets created (15 resources)
 
@@ -24,7 +26,7 @@ prefilled email to `hello@followthesunsummit.com` instead. No lead is lost eithe
 |---|---|---|
 | DynamoDB table | `fts-interest` | PK `email`, SK `submitted_at`. On-demand billing. |
 | Lambda | `fts-interest` | `lambda/handler.py`, no dependencies beyond boto3. |
-| IAM role + inline policy | `fts-interest-lambda` | `dynamodb:PutItem` on the table only; `ses:SendEmail` only from `from_address`. |
+| IAM role + inline policy | `fts-interest-lambda` | `dynamodb:PutItem` + `Query` on the table only; `ses:SendEmail` only from `from_address`. |
 | CloudWatch log group | `/aws/lambda/fts-interest` | 30-day retention. |
 | API Gateway HTTP API | `fts-interest-api` | Route `POST /interest`, stage `$default`, 5 rps / burst 10. |
 | SES domain identity | `followthesunsummit.com` | Easy DKIM. Optional (`create_ses_identity`). |
@@ -33,76 +35,73 @@ prefilled email to `hello@followthesunsummit.com` instead. No lead is lost eithe
 Validated with `tofu validate` and an offline `plan` (OpenTofu 1.8, AWS provider 5.80).
 Terraform 1.5+ works the same.
 
-## Steps
+## Abuse guards
 
-### 1. Configure
+- **Honeypot:** a hidden `website` field. Bots that fill it get a 200 and nothing is saved or sent.
+- **Throttling:** 5 requests per second, burst 10, on the API stage.
+- **Confirmation cap:** at most `max_confirmations_per_day` (default 3) confirmation emails per
+  address per 24h. Extra signups are still saved; they just do not trigger more emails.
+
+## Deploy from AWS CloudShell (nothing to install locally)
+
+Open the AWS console in **us-east-1 (N. Virginia)**, then the CloudShell icon in the top bar.
 
 ```bash
-cd infra/form-backend
+# 1. Terraform in your CloudShell home (persists between sessions)
+ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+curl -sLo tf.zip https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_${ARCH}.zip
+mkdir -p ~/bin && unzip -o tf.zip -d ~/bin && rm tf.zip
+export PATH=$HOME/bin:$PATH && terraform version
+
+# 2. The code (use the branch that has this folder)
+git clone https://github.com/shescloud/aws-follow-the-sun.git
+cd aws-follow-the-sun/infra/form-backend
+
+# 3. Hosted zone ID for DKIM (copy the part after /hostedzone/)
+aws route53 list-hosted-zones --query "HostedZones[?Name=='followthesunsummit.com.'].Id" --output text
+
+# 4. Settings
 cp terraform.tfvars.example terraform.tfvars
-# fill in route53_zone_id (Route 53 > Hosted zones > followthesunsummit.com)
-```
+nano terraform.tfvars      # route53_zone_id, notify_to (an inbox someone reads)
 
-Keep `send_confirmation = false` for now (see step 4).
-
-### 2. Apply
-
-```bash
+# 5. Create
 terraform init
-terraform plan
-terraform apply
+terraform apply            # review, type: yes
+
+# 6. The URL for index.html
+terraform output -raw form_endpoint
 ```
 
-State is local by default. If more than one person will run this, add an S3 backend
-before the first apply.
+Keep a copy of `terraform.tfstate` outside CloudShell (CloudShell > Actions > Download file):
+CloudShell deletes home folders after 120 days without use.
 
-### 3. Check DKIM
+## SES: sandbox first, then production
 
-SES console > Identities > `followthesunsummit.com` should turn **Verified** within
-about an hour after the 3 DKIM records exist.
+1. **DKIM:** SES console > Identities > `followthesunsummit.com` turns **Verified** within about
+   an hour after `apply`. Google Workspace keeps working; SES signs with its own DKIM keys, so
+   DMARC passes through DKIM alignment and SPF does not need to change.
+2. **Sandbox:** new SES accounts only deliver to verified addresses. To test right away, verify
+   your own email and both `notify_to` inboxes (`hello@followthesunsummit.com`, `vsantos@entrenos.club`):
+   SES > Identities > Create identity > Email address.
+   Signups from anyone else are still saved; their confirmation just is not delivered yet.
+3. **Production access:** SES > Account dashboard > **Request production access**. Use case:
+   transactional confirmation emails for an event signup form, low volume, recipients opt in
+   through the form, each email carries a removal instruction, honeypot + rate limits in place.
 
-The domain also sends mail through Google Workspace. That is fine: SES signs with its own
-DKIM keys, so DMARC passes through DKIM alignment. The existing SPF record does not need
-to change.
+## Point the site at the API
 
-### 4. Leave the SES sandbox before going live
+In `index.html`, replace `PLACEHOLDER_AWS_API_GATEWAY_URL` **in the `<form ... action="...">`
+attribute** with the `form_endpoint` output. While the placeholder is there, the form shows
+a localized error and never opens an email app.
 
-New SES accounts can only send to verified addresses. Request production access:
-SES console > Account dashboard > **Request production access**
-(use case: transactional confirmation emails for an event signup form, low volume,
-recipients opt in through the form, every email has a removal instruction).
-
-While waiting, verify the organizer inbox(es) in `notify_to` so organizer copies work.
-
-When approved:
-
-```bash
-# terraform.tfvars
-send_confirmation = true
-terraform apply
-```
-
-### 5. Smoke test the API
+## Smoke test
 
 ```bash
 URL=$(terraform output -raw form_endpoint)
-curl -i -X POST "$URL" \
-  -H 'Origin: https://followthesunsummit.com' \
-  -H 'Content-Type: application/json' \
+curl -i -X POST "$URL" -H 'Origin: https://followthesunsummit.com' -H 'Content-Type: application/json' \
   -d '{"name":"Smoke Test","email":"you@yourdomain.com","roles":["attendee-interest"],"lang":"en"}'
-# expect HTTP 200 and {"ok": true}
+# expect HTTP 200 and {"ok": true}; the email arrives if that address is verified (sandbox)
 ```
-
-Then delete the test item (DynamoDB console > Explore items).
-
-### 6. Point the site at it
-
-In `index.html`, replace `PLACEHOLDER_AWS_API_GATEWAY_URL` in the `<form id="interest-form">`
-tag with the `form_endpoint` output. Commit, Amplify redeploys, submit the real form once
-in each language (`?lang=en`, `?lang=pt`, `?lang=es`).
-
-**Order matters:** only swap the URL after step 4. The thank-you message on the page tells
-people to check their email for a confirmation.
 
 ## Validation rules (mirror the form)
 
@@ -110,12 +109,11 @@ people to check their email for a confirmation.
 - If `speaker-interest` is checked: `topic`, `session_duration` (`30min`/`45min`/`60min`/`90min`)
   and `session_type` (`talk`/`panel`/`workshop`) are required.
 - Text is trimmed and capped; unknown roles are dropped; `lang` falls back to `en`.
-- A 400 makes the page fall back to the mailto flow, so a validation edge case never loses a lead.
 
-## Reading the leads
+## Reading the signups
 
 DynamoDB console > Tables > `fts-interest` > Explore items, or export to CSV from there.
-Each signup is a new item, so one person can appear more than once (one row per submission).
+Each submission is a new item, so one person can appear more than once.
 
 ## Privacy
 
@@ -131,5 +129,5 @@ month; most of it fits the free tier.
 
 ## Removing everything
 
-`deletion_protection_enabled = true` on the table guards the leads. To destroy, set it to
+`deletion_protection_enabled = true` on the table guards the signups. To destroy, set it to
 `false`, apply, export the data, then `terraform destroy`.

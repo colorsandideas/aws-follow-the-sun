@@ -36,5 +36,5 @@ Headers come from `customHttp.yml` (it overrides headers typed in the Amplify co
 ## Signup form
 
 The form posts JSON to the endpoint in `<form id="interest-form" action="...">`.
-While that is `PLACEHOLDER_AWS_API_GATEWAY_URL` the page falls back to a prefilled email to
-`hello@followthesunsummit.com`. Backend setup: [infra/form-backend/README.md](infra/form-backend/README.md).
+The backend saves the signup and emails the person a confirmation with a copy of their answers;
+no email app is involved. Backend setup: [infra/form-backend/README.md](infra/form-backend/README.md).

@@ -17,9 +17,10 @@ import logging
 import os
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import boto3
+from boto3.dynamodb.conditions import Key
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -29,6 +30,8 @@ SES = boto3.client("sesv2")
 FROM_ADDRESS = os.environ.get("FROM_ADDRESS", "")
 NOTIFY_TO = [a.strip() for a in os.environ.get("NOTIFY_TO", "").split(",") if a.strip()]
 SEND_CONFIRMATION = os.environ.get("SEND_CONFIRMATION", "true").lower() == "true"
+# Anti-abuse: at most this many confirmation emails per address per 24h (signups are always saved)
+MAX_CONFIRMATIONS_PER_DAY = int(os.environ.get("MAX_CONFIRMATIONS_PER_DAY", "3"))
 
 ROLES = {
     "sponsor-interest", "volunteer", "speaker-interest", "organizer",
@@ -54,15 +57,49 @@ ROLE_LABELS = {
            "ally-supporter": "Persona aliada", "attendee-interest": "Asistente"},
 }
 
+LANG_NAMES = {
+    "en": {"en": "English", "pt": "Portuguese", "es": "Spanish", "de": "German",
+           "fr": "French", "hi": "Hindi", "ja": "Japanese"},
+    "pt": {"en": "Inglês", "pt": "Português", "es": "Espanhol", "de": "Alemão",
+           "fr": "Francês", "hi": "Hindi", "ja": "Japonês"},
+    "es": {"en": "Inglés", "pt": "Portugués", "es": "Español", "de": "Alemán",
+           "fr": "Francés", "hi": "Hindi", "ja": "Japonés"},
+}
+
+TYPE_NAMES = {
+    "en": {"talk": "Talk", "panel": "Panel", "workshop": "Workshop"},
+    "pt": {"talk": "Palestra", "panel": "Painel", "workshop": "Workshop"},
+    "es": {"talk": "Charla", "panel": "Panel", "workshop": "Taller"},
+}
+
+# Field labels match the form on the site, per language
+FIELD_LABELS = {
+    "en": {"name": "Name", "email": "Email", "roles": "How you want to show up",
+           "languages": "Languages", "topic": "Draft title or theme",
+           "session_duration": "Session duration", "session_type": "Session type",
+           "region": "City and Country", "note": "Anything we should know"},
+    "pt": {"name": "Nome", "email": "E-mail", "roles": "Como você quer participar",
+           "languages": "Idiomas", "topic": "Título provisório ou tema",
+           "session_duration": "Duração da sessão", "session_type": "Formato da sessão",
+           "region": "Cidade e país", "note": "Algo que a gente deveria saber"},
+    "es": {"name": "Nombre", "email": "Correo electrónico", "roles": "Cómo quieres participar",
+           "languages": "Idiomas", "topic": "Título tentativo o tema",
+           "session_duration": "Duración de la sesión", "session_type": "Formato de la sesión",
+           "region": "Ciudad y país", "note": "Algo que debamos saber"},
+}
+
 CONFIRMATION = {
     "en": {
         "subject": "You're in: Follow the Sun, April 16–17, 2027",
-        "body": (
+        "intro": (
             "Hi {name},\n\n"
-            "Thank you for signing up for Follow the Sun, the 24-hour global livestream "
+            "Thank you for your interest in Follow the Sun, the 24-hour global livestream "
             "celebrating women in tech, on April 16–17, 2027.\n\n"
-            "We saved your interest as: {roles}.\n"
             "We'll write to you as soon as registration and the calls open in early 2027.\n\n"
+            "Here is a copy of what you sent us:\n"
+        ),
+        "outro": (
+            "\nTo change anything, just reply to this email.\n\n"
             "With sunshine,\n"
             "The Follow the Sun organizers\n"
             "followthesunsummit.com\n\n"
@@ -72,12 +109,15 @@ CONFIRMATION = {
     },
     "pt": {
         "subject": "Cadastro recebido: Follow the Sun, 16 e 17 de abril de 2027",
-        "body": (
+        "intro": (
             "Oi, {name}!\n\n"
-            "Obrigada por se cadastrar no Follow the Sun, a transmissão global de 24 horas "
+            "Obrigada pelo seu interesse no Follow the Sun, a transmissão global de 24 horas "
             "que celebra mulheres na tecnologia, nos dias 16 e 17 de abril de 2027.\n\n"
-            "Registramos seu interesse como: {roles}.\n"
             "Vamos te escrever assim que as inscrições e as chamadas abrirem, no início de 2027.\n\n"
+            "Aqui está a cópia do que você nos enviou:\n"
+        ),
+        "outro": (
+            "\nPara mudar alguma coisa, é só responder a este e-mail.\n\n"
             "Com sol,\n"
             "Organização do Follow the Sun\n"
             "followthesunsummit.com\n\n"
@@ -87,12 +127,15 @@ CONFIRMATION = {
     },
     "es": {
         "subject": "Registro recibido: Follow the Sun, 16 y 17 de abril de 2027",
-        "body": (
+        "intro": (
             "¡Hola, {name}!\n\n"
-            "Gracias por registrarte en Follow the Sun, la transmisión global de 24 horas "
+            "Gracias por tu interés en Follow the Sun, la transmisión global de 24 horas "
             "que celebra a las mujeres en tecnología, el 16 y 17 de abril de 2027.\n\n"
-            "Registramos tu interés como: {roles}.\n"
             "Te escribiremos en cuanto abran las inscripciones y las convocatorias, a inicios de 2027.\n\n"
+            "Esta es una copia de lo que nos enviaste:\n"
+        ),
+        "outro": (
+            "\nSi quieres cambiar algo, solo responde a este correo.\n\n"
             "Con sol,\n"
             "Organización de Follow the Sun\n"
             "followthesunsummit.com\n\n"
@@ -101,6 +144,28 @@ CONFIRMATION = {
         ),
     },
 }
+
+
+def answers_copy(item):
+    """Localized copy of the submitted answers, one line per filled field."""
+    lang = item.get("lang", "en")
+    L = FIELD_LABELS.get(lang, FIELD_LABELS["en"])
+    roles = ROLE_LABELS.get(lang, ROLE_LABELS["en"])
+    langs = LANG_NAMES.get(lang, LANG_NAMES["en"])
+    types = TYPE_NAMES.get(lang, TYPE_NAMES["en"])
+    rows = [
+        ("name", item.get("name", "")),
+        ("email", item.get("email", "")),
+        ("roles", ", ".join(roles.get(r, r) for r in item.get("roles", []))),
+        ("languages", ", ".join([langs.get(x, x) for x in item.get("languages", [])]
+                                + item.get("languages_other", []))),
+        ("topic", item.get("topic", "")),
+        ("session_duration", item.get("session_duration", "").replace("min", " min")),
+        ("session_type", types.get(item.get("session_type", ""), item.get("session_type", ""))),
+        ("region", item.get("region", "")),
+        ("note", item.get("note", "")),
+    ]
+    return "\n".join(f"  {L[k]}: {v}" for k, v in rows if v) + "\n"
 
 
 def _resp(status, body):
@@ -196,22 +261,32 @@ def _send(to, subject, body, reply_to=None):
         }},
     }
     if reply_to:
-        kwargs["ReplyToAddresses"] = [reply_to]
+        kwargs["ReplyToAddresses"] = reply_to if isinstance(reply_to, list) else [reply_to]
     SES.send_email(**kwargs)
+
+
+def recent_count(email):
+    """Signups saved for this address in the last 24h (including the current one)."""
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+    try:
+        r = TABLE.query(KeyConditionExpression=Key("email").eq(email) & Key("submitted_at").gte(since),
+                        Select="COUNT")
+        return r.get("Count", 0)
+    except Exception:  # noqa: BLE001 (never block on the guard itself)
+        log.exception("rate check failed")
+        return 0
 
 
 def notify(item):
     if not FROM_ADDRESS:
         return
     lang = item.get("lang", "en")
-    labels = ROLE_LABELS.get(lang, ROLE_LABELS["en"])
-    if SEND_CONFIRMATION:
+    if SEND_CONFIRMATION and recent_count(item["email"]) <= MAX_CONFIRMATIONS_PER_DAY:
         tpl = CONFIRMATION.get(lang, CONFIRMATION["en"])
-        roles_txt = ", ".join(labels.get(r, r) for r in item["roles"])
+        body = tpl["intro"].format(name=item["name"]) + answers_copy(item) + tpl["outro"]
         try:
-            _send([item["email"]], tpl["subject"],
-                  tpl["body"].format(name=item["name"], roles=roles_txt),
-                  reply_to=NOTIFY_TO[0] if NOTIFY_TO else None)
+            _send([item["email"]], tpl["subject"], body,
+                  reply_to=NOTIFY_TO or None)  # replies reach every organizer inbox
         except Exception:  # noqa: BLE001 (lead already saved)
             log.exception("confirmation email failed")
     if NOTIFY_TO:
@@ -238,6 +313,11 @@ def lambda_handler(event, context):
             raise ValueError("not an object")
     except Exception:  # noqa: BLE001
         return _resp(400, {"ok": False, "error": "invalid_json"})
+
+    if _text(data.get("website"), 200):
+        # Honeypot filled: a bot. Answer like a success, store and send nothing.
+        log.info("honeypot hit")
+        return _resp(200, {"ok": True})
 
     item, errors = validate(data)
     if errors:
