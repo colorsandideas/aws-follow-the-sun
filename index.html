@@ -268,6 +268,13 @@ h1,h2,.su-card h3,.cta-card h3{text-wrap:balance}
 .interest-form{max-width:780px;margin:0 auto;text-align:left;background:rgba(255,255,255,.06);border:1px solid rgba(255,214,107,.3);
   border-radius:var(--radius);padding:30px 28px;backdrop-filter:blur(6px)}
 .interest-form .field{margin-bottom:16px}
+.form-success{max-width:780px;margin:28px auto 0;text-align:center;background:rgba(255,255,255,.06);border:1px solid rgba(255,214,107,.3);
+  border-radius:var(--radius);padding:44px 28px;backdrop-filter:blur(6px)}
+.form-success[hidden],.interest-form[hidden]{display:none}
+.form-success .fs-sun{font-size:2.6rem;line-height:1;margin-bottom:14px}
+.form-success h3{font-family:var(--display);font-size:clamp(1.4rem,3vw,1.9rem);color:var(--gold);margin-bottom:12px;outline:none}
+.form-success p{color:#F3EAFE;font-size:1.05rem;line-height:1.6;max-width:560px;margin:0 auto}
+.form-success p b{color:#fff;overflow-wrap:anywhere}
 .interest-form .field-row{margin-bottom:16px}
 .interest-form label{display:block;color:var(--gold);font-weight:700;font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;margin-bottom:6px}
 .interest-form label .opt{color:#B9A8E8;font-weight:500;text-transform:none;letter-spacing:0;font-size:.85em}
@@ -296,6 +303,7 @@ h1,h2,.su-card h3,.cta-card h3{text-wrap:balance}
 .interest-form button[type="submit"]{width:100%;margin-top:8px}
 .interest-form .form-status{min-height:1.2em;margin-top:14px;color:var(--gold);font-weight:700;font-size:.95rem;text-align:center}
 .interest-form .form-status.error{color:#FFB7A1}
+.interest-form .hp-field{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
 .interest-form .form-fine{margin-top:10px;color:#9F8FC2;font-size:.82rem;text-align:center}
 footer{background:#241247;color:#B9A8E8;padding:34px 6vw;text-align:center;font-size:.9rem}
 footer b{color:var(--gold)}
@@ -516,8 +524,8 @@ footer b{color:var(--gold)}
     <!--
       TODO (Paloma): replace action="PLACEHOLDER_AWS_API_GATEWAY_URL" with the real
       AWS API Gateway endpoint once the Lambda + DynamoDB + SES stack is deployed.
-      Stack and steps: infra/form-backend/README.md (output "form_endpoint"). Until then the form uses a mailto fallback
-      so no lead is lost.
+      Stack and steps: infra/form-backend/README.md (output "form_endpoint").
+      While the placeholder is here, submitting shows a localized error; nothing opens the email app.
     -->
     <div class="field-row">
       <div class="field">
@@ -589,10 +597,16 @@ footer b{color:var(--gold)}
         <textarea id="if-note" name="note" rows="3" placeholder="Community, language(s) you can host in, what matters to you…"></textarea>
       </div>
     </div>
+    <div class="hp-field" aria-hidden="true"><label>Website <input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
     <button type="submit" class="btn btn-sun">Count me in ☀️</button>
     <p class="form-status" id="if-status" role="status" aria-live="polite"></p>
     <p class="form-fine">We'll only email you about Follow the Sun. No lists, no sharing.</p>
   </form>
+  <div class="form-success" id="if-success" hidden>
+    <div class="fs-sun" aria-hidden="true">☀️</div>
+    <h3 id="if-success-title" tabindex="-1"></h3>
+    <p id="if-success-body"></p>
+  </div>
 </section>
 
 <footer>
@@ -838,37 +852,50 @@ tick(); setInterval(tick, 1000);
 <script>
 /* ===== Interest form handler ===== */
 /* Flow:
- *   1. Try POST to the AWS API Gateway (replace the placeholder URL in the <form> tag).
- *   2. If that endpoint is not deployed yet (placeholder URL or network error),
- *      fall back to a prefilled mailto: so no lead is lost.
- *   3. Show a bilingual (current UI language) thank-you message in #if-status.
+ *   1. POST JSON to the AWS API Gateway endpoint in the <form action>.
+ *   2. The backend saves the signup and emails a confirmation, with a copy of
+ *      the answers, to the address the person typed. No email app needed.
+ *   3. On any failure, show a localized error and keep the answers in the form
+ *      so the person can simply try again.
  */
-const FALLBACK_INBOX = 'hello@followthesunsummit.com'; // replace when the real inbox is live
+const FALLBACK_INBOX = 'hello@followthesunsummit.com';
 const THANKS = {
-  en: 'Thank you! We saved your interest. Check your email for the confirmation.',
-  pt: 'Obrigada! Seu interesse foi registrado. Confira seu e-mail para a confirmação.',
-  es: '¡Gracias! Registramos tu interés. Revisa tu correo para la confirmación.'
+  en: { title: 'Thank you, you’re in!',
+        body: ['We just sent a confirmation with a copy of your answers to ', '. If it isn’t in your inbox in a few minutes, check your spam folder.'] },
+  pt: { title: 'Obrigada, cadastro feito!',
+        body: ['Enviamos uma confirmação com a cópia das suas respostas para ', '. Se não aparecer na caixa de entrada em alguns minutos, confira o spam.'] },
+  es: { title: '¡Gracias, ya estás dentro!',
+        body: ['Te enviamos una confirmación con la copia de tus respuestas a ', '. Si no la ves en tu bandeja de entrada en unos minutos, revisa la carpeta de spam.'] }
 };
-const THANKS_MAILTO = {
-  en: 'Thank you! Your email app just opened with a confirmation email ready to send. Hit send to finish signing up.',
-  pt: 'Obrigada! Seu app de e-mail abriu com uma mensagem pronta. É só clicar em enviar para concluir o cadastro.',
-  es: '¡Gracias! Se abrió tu app de correo con un mensaje listo. Solo presiona enviar para terminar tu registro.'
-};
+let SENT_TO = '';
+/* Renders the thank-you panel in the current language (re-run when the language changes). */
+function renderSuccess(){
+  const box = document.getElementById('if-success');
+  if (!box || box.hidden) return;
+  const T = THANKS[currentLang()] || THANKS.en;
+  document.getElementById('if-success-title').textContent = T.title;
+  const body = document.getElementById('if-success-body');
+  body.textContent = '';
+  const b = document.createElement('b'); b.textContent = SENT_TO;
+  body.append(T.body[0], b, T.body[1]);
+}
+window.__fsRender = renderSuccess;
+const SENDING = { en: 'Sending…', pt: 'Enviando…', es: 'Enviando…' };
 const ERRORS = {
-  en: 'Something went wrong. Please try again or email us at ' + FALLBACK_INBOX + '.',
-  pt: 'Algo deu errado. Tente de novo ou escreva para ' + FALLBACK_INBOX + '.',
-  es: 'Algo salió mal. Inténtalo de nuevo o escríbenos a ' + FALLBACK_INBOX + '.'
+  en: 'We couldn’t save your signup right now. Please try again in a moment, or write to ' + FALLBACK_INBOX + '.',
+  pt: 'Não conseguimos salvar seu cadastro agora. Tente de novo em instantes ou escreva para ' + FALLBACK_INBOX + '.',
+  es: 'No pudimos guardar tu registro en este momento. Inténtalo de nuevo en unos instantes o escríbenos a ' + FALLBACK_INBOX + '.'
 };
 function currentLang(){ return (document.documentElement.lang || 'en').slice(0,2); }
 async function handleInterest(e){
   e.preventDefault();
   const f = e.target;
   const status = document.getElementById('if-status');
+  const btn = f.querySelector('button[type="submit"]');
   const firstRole = f.querySelector('input[name="roles"]');
   if (firstRole) firstRole.setCustomValidity(f.querySelector('input[name="roles"]:checked') ? '' : ((I18N[(navigator.language||'en').slice(0,2)]||I18N.en).fRoleRequired || I18N.en.fRoleRequired));
   if (!f.checkValidity()) { f.reportValidity(); return false; }
-  status.className = 'form-status';
-  status.textContent = '…';
+  const lang = currentLang();
   const roles = Array.from(f.querySelectorAll('input[name="roles"]:checked')).map(x=>x.value);
   const langsPicked = Array.from(f.querySelectorAll('input[name="languages"]:checked')).map(x=>x.value);
   const langsOtherRaw = (f.languages_other && f.languages_other.value || '').trim();
@@ -884,47 +911,46 @@ async function handleInterest(e){
     session_type: ((f.session_type && f.session_type.value) || '').trim(),
     region: f.region.value.trim(),
     note: f.note.value.trim(),
-    lang: currentLang(),
+    website: (f.website && f.website.value) || '',
+    lang: lang,
     source: 'followthesunsummit.com',
     submitted_at: new Date().toISOString()
   };
-  const lang = currentLang();
   const endpoint = f.getAttribute('action') || '';
-  const isPlaceholder = !endpoint || endpoint.indexOf('PLACEHOLDER') !== -1;
-  if (!isPlaceholder) {
+  status.className = 'form-status';
+  status.textContent = SENDING[lang] || SENDING.en;
+  if (btn) btn.disabled = true;
+  let ok = false;
+  if (/^https?:\/\//.test(endpoint)) {  // placeholder or empty action: skip straight to the error
     try {
       const r = await fetch(endpoint, {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify(payload)
       });
-      if (r.ok) {
-        status.textContent = THANKS[lang] || THANKS.en;
-        f.reset();
-        return false;
-      }
-      throw new Error('bad status '+r.status);
-    } catch (err) {
-      // fall through to mailto
-    }
+      ok = r.ok;
+    } catch (err) { ok = false; }
   }
-  // Mailto fallback, opens the user's email app with a prefilled confirmation request.
-  const subject = encodeURIComponent('Follow the Sun, interest: ' + (payload.roles.join(', ') || 'general'));
-  const langStr = [...payload.languages, ...payload.languages_other].join(', ') || '(none specified)';
-  const body = encodeURIComponent(
-    'Name: ' + payload.name + '\n' +
-    'Email: ' + payload.email + '\n' +
-    'Roles: ' + (payload.roles.join(', ') || '(none specified)') + '\n' +
-    'Languages: ' + langStr + '\n' +
-    (payload.topic ? 'Draft title or theme: ' + payload.topic + '\n' : '') +
-    (payload.session_duration ? 'Session duration: ' + payload.session_duration + '\n' : '') +
-    (payload.session_type ? 'Session type: ' + payload.session_type + '\n' : '') +
-    'City & Country: ' + payload.region + '\n' +
-    'Note: ' + payload.note + '\n\n' +
-    'Please keep me posted on Follow the Sun.'
-  );
-  window.location.href = 'mailto:' + FALLBACK_INBOX + '?subject=' + subject + '&body=' + body;
-  status.textContent = THANKS_MAILTO[lang] || THANKS_MAILTO.en;
+  if (btn) btn.disabled = false;
+  if (ok) {
+    SENT_TO = payload.email;
+    status.textContent = '';
+    f.reset();
+    var spk = f.querySelector('input[name="roles"][value="speaker-interest"]');
+    if (spk) spk.dispatchEvent(new Event('change',{bubbles:true})); // hide speaker block after reset
+    // Swap the filled form for the thank-you panel
+    f.hidden = true;
+    const intro = document.querySelector('#join > p'); if (intro) intro.hidden = true; // "mark as many as fit you" no longer applies
+    const box = document.getElementById('if-success');
+    box.hidden = false;
+    renderSuccess();
+    try { box.scrollIntoView({behavior:'smooth', block:'center'}); } catch (err) { box.scrollIntoView(); }
+    const ttl = document.getElementById('if-success-title');
+    setTimeout(function(){ try { ttl.focus({preventScroll:true}); } catch (err) {} }, 400);
+  } else {
+    status.className = 'form-status error';
+    status.textContent = ERRORS[lang] || ERRORS.en;
+  }
   return false;
 }
 </script>
@@ -1158,6 +1184,7 @@ function applyLang(l){
   const noteIn=document.getElementById('if-note'); if(noteIn)noteIn.placeholder=t('fNotePh');
   const fine=document.querySelector('.interest-form .form-fine'); if(fine)fine.textContent=t('fFine');
   document.documentElement.lang=({en:'en',pt:'pt-BR',es:'es-419'})[l]||l;
+  if (window.__fsRender) window.__fsRender();
 }
 const sel=document.getElementById('langSel');
 if(sel){ sel.addEventListener('change',e=>{ applyLang(e.target.value); if(window.__tzRefresh) window.__tzRefresh(); }); }

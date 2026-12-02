@@ -99,7 +99,7 @@ resource "aws_iam_role_policy" "app" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem"]
+        Action   = ["dynamodb:PutItem", "dynamodb:Query"]
         Resource = aws_dynamodb_table.interest.arn
       },
       {
@@ -131,10 +131,11 @@ resource "aws_lambda_function" "interest" {
 
   environment {
     variables = {
-      TABLE_NAME        = aws_dynamodb_table.interest.name
-      FROM_ADDRESS      = var.from_address
-      NOTIFY_TO         = join(",", var.notify_to)
-      SEND_CONFIRMATION = tostring(var.send_confirmation)
+      TABLE_NAME                = aws_dynamodb_table.interest.name
+      FROM_ADDRESS              = var.from_address
+      NOTIFY_TO                 = join(",", var.notify_to)
+      SEND_CONFIRMATION         = tostring(var.send_confirmation)
+      MAX_CONFIRMATIONS_PER_DAY = tostring(var.max_confirmations_per_day)
     }
   }
 

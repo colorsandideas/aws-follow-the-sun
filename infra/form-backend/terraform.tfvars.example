@@ -2,10 +2,11 @@
 region          = "us-east-1"
 route53_zone_id = "Z0000000000000000000"   # Route 53 > Hosted zones > followthesunsummit.com
 from_address    = "hello@followthesunsummit.com"
-notify_to       = ["hello@followthesunsummit.com"]
+notify_to       = ["hello@followthesunsummit.com", "vsantos@entrenos.club"]
 
-# Flip to true after SES production access is approved (see README step 4)
-send_confirmation = false
+# Confirmation email with a copy of the answers. In the SES sandbox it only reaches
+# verified addresses (see README step 4); signups are saved either way.
+send_confirmation = true
 
 # While testing on the Amplify default domain, add it here too:
 # allowed_origins = ["https://followthesunsummit.com", "https://www.followthesunsummit.com", "https://main.dXXXXXXXXXXXX.amplifyapp.com"]
