@@ -1,0 +1,36 @@
+# AWS Amplify Hosting custom headers for followthesunsummit.com
+# Amplify reads this file from the repo root on every build.
+# Headers set here OVERRIDE anything typed in Amplify console > Hosting > Custom headers.
+# Docs: https://docs.aws.amazon.com/amplify/latest/userguide/custom-headers.html
+customHeaders:
+  # Security headers on every response
+  - pattern: '**/*'
+    headers:
+      - key: Strict-Transport-Security
+        # no includeSubDomains on purpose: Google Workspace custom URLs on
+        # subdomains may not serve HTTPS. Revisit once every subdomain is HTTPS.
+        value: max-age=31536000
+      - key: X-Content-Type-Options
+        value: nosniff
+      - key: X-Frame-Options
+        value: SAMEORIGIN
+      - key: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - key: Permissions-Policy
+        value: camera=(), microphone=(), geolocation=(), payment=()
+
+  # HTML: always revalidate, so copy changes show up right after a deploy
+  - pattern: '*.html'
+    headers:
+      - key: Cache-Control
+        value: public, max-age=0, must-revalidate
+  - pattern: '/'
+    headers:
+      - key: Cache-Control
+        value: public, max-age=0, must-revalidate
+
+  # Images: file names are not hashed, so cache for 1 day (not immutable)
+  - pattern: 'assets/**/*'
+    headers:
+      - key: Cache-Control
+        value: public, max-age=86400
