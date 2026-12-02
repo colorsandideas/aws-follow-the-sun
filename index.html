@@ -881,6 +881,30 @@ function renderSuccess(){
 }
 window.__fsRender = renderSuccess;
 const SENDING = { en: 'Sending…', pt: 'Enviando…', es: 'Enviando…' };
+/* TEMPORARY bridge, only while the form action is still the placeholder (backend not deployed yet):
+   open a prefilled email so no signup is lost. Once action holds the real API URL this path never runs. */
+const THANKS_MAILTO = {
+  en: 'Almost there! Your email app opened with your answers ready. Hit send to finish signing up.',
+  pt: 'Quase lá! Seu app de e-mail abriu com as suas respostas prontas. É só enviar para concluir o cadastro.',
+  es: '¡Casi listo! Se abrió tu app de correo con tus respuestas. Solo presiona enviar para terminar tu registro.'
+};
+function openMailBridge(payload){
+  const langStr = [].concat(payload.languages, payload.languages_other).join(', ') || '(none specified)';
+  const subject = encodeURIComponent('Follow the Sun, interest: ' + (payload.roles.join(', ') || 'general'));
+  const body = encodeURIComponent(
+    'Name: ' + payload.name + '\n' +
+    'Email: ' + payload.email + '\n' +
+    'Roles: ' + (payload.roles.join(', ') || '(none specified)') + '\n' +
+    'Languages: ' + langStr + '\n' +
+    (payload.topic ? 'Draft title or theme: ' + payload.topic + '\n' : '') +
+    (payload.session_duration ? 'Session duration: ' + payload.session_duration + '\n' : '') +
+    (payload.session_type ? 'Session type: ' + payload.session_type + '\n' : '') +
+    'City and Country: ' + payload.region + '\n' +
+    'Note: ' + payload.note + '\n\n' +
+    'Please keep me posted on Follow the Sun.'
+  );
+  window.location.href = 'mailto:' + FALLBACK_INBOX + '?subject=' + subject + '&body=' + body;
+}
 const ERRORS = {
   en: 'We couldn’t save your signup right now. Please try again in a moment, or write to ' + FALLBACK_INBOX + '.',
   pt: 'Não conseguimos salvar seu cadastro agora. Tente de novo em instantes ou escreva para ' + FALLBACK_INBOX + '.',
@@ -917,6 +941,13 @@ async function handleInterest(e){
     submitted_at: new Date().toISOString()
   };
   const endpoint = f.getAttribute('action') || '';
+  if (!/^https?:\/\//.test(endpoint)) {
+    if (payload.website) return false; // bot
+    openMailBridge(payload);
+    status.className = 'form-status';
+    status.textContent = THANKS_MAILTO[lang] || THANKS_MAILTO.en;
+    return false;
+  }
   status.className = 'form-status';
   status.textContent = SENDING[lang] || SENDING.en;
   if (btn) btn.disabled = true;
